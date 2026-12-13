@@ -1,0 +1,10 @@
+apiVersion: 1
+providers:
+  - name: Оборудование
+    orgId: 1
+    folder: Предиктивный мониторинг
+    type: file
+    disableDeletion: true
+    updateIntervalSeconds: 10
+    options:
+      path: /var/lib/grafana/dashboards

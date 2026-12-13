@@ -1,0 +1,125 @@
+schema: '2.0'
+stages:
+  download:
+    cmd: python -m src.data.download
+    deps:
+    - path: configs/dataset.json
+      hash: md5
+      md5: 09be86fc579b44d47dfe13e48533fc8e
+      size: 569
+    - path: src/common/files.py
+      hash: md5
+      md5: 4dceef09374e919ffadb7e3452924454
+      size: 623
+    - path: src/data/download.py
+      hash: md5
+      md5: a8e607e5af3b7db602346a3247d8cc30
+      size: 2242
+    params:
+      params.yaml:
+        data.manifest: configs/dataset.json
+        data.url:
+          https://archive.ics.uci.edu/static/public/601/ai4i+2020+predictive+maintenance+dataset.zip
+    outs:
+    - path: data/raw
+      hash: md5
+      md5: ceaad8e740f6f6a0771c1ba7c1d66a98.dir
+      size: 1044787
+      nfiles: 3
+  prepare:
+    cmd: python -m src.data.prepare
+    deps:
+    - path: data/raw
+      hash: md5
+      md5: ceaad8e740f6f6a0771c1ba7c1d66a98.dir
+      size: 1044787
+      nfiles: 3
+    - path: src/common/files.py
+      hash: md5
+      md5: 4dceef09374e919ffadb7e3452924454
+      size: 623
+    - path: src/common/schema.py
+      hash: md5
+      md5: 777c295ea246bd2431da48b7a185d97f
+      size: 3016
+    - path: src/data/prepare.py
+      hash: md5
+      md5: 1410bfd4cf0ec0fb32b2de77c14b7e1b
+      size: 4038
+    params:
+      params.yaml:
+        data.test_fraction: 0.2
+        data.validation_fraction: 0.2
+        seed: 42
+    outs:
+    - path: data/processed
+      hash: md5
+      md5: 7b2aa82d0d7c0b04fafd8ad370bc6b35.dir
+      size: 109321
+      nfiles: 4
+  train:
+    cmd: python -m src.training.train
+    deps:
+    - path: data/processed
+      hash: md5
+      md5: 7b2aa82d0d7c0b04fafd8ad370bc6b35.dir
+      size: 109321
+      nfiles: 4
+    - path: data/raw
+      hash: md5
+      md5: ceaad8e740f6f6a0771c1ba7c1d66a98.dir
+      size: 1044787
+      nfiles: 3
+    - path: pyproject.toml
+      hash: md5
+      md5: e1cf61b6fa9775ba8a103a23db77df1a
+      size: 914
+    - path: src/common
+      hash: md5
+      md5: 7076d4dd1f34d1b82a71ffc816907b86.dir
+      size: 4988
+      nfiles: 5
+    - path: src/training
+      hash: md5
+      md5: 3860280154fbdce97b8f48a8a602709a.dir
+      size: 13493
+      nfiles: 3
+    params:
+      params.yaml:
+        seed: 42
+        training:
+          cv_folds: 5
+          selection_metric: average_precision
+          threshold_metric: fbeta_2
+          models:
+            logistic:
+              classifier__C:
+              - 0.1
+              - 1.0
+              - 10.0
+            forest:
+              classifier__n_estimators:
+              - 200
+              classifier__max_depth:
+              - 8
+              -
+              classifier__min_samples_leaf:
+              - 1
+              - 3
+            boosting:
+              classifier__max_iter:
+              - 150
+              - 250
+              classifier__learning_rate:
+              - 0.05
+              - 0.1
+    outs:
+    - path: models/champion
+      hash: md5
+      md5: 9535a1d2929e1d40114849db8809557a.dir
+      size: 904766
+      nfiles: 7
+    - path: reports/training/champion.json
+      hash: md5
+      md5: cab7a1d9a3d067335a4ac789a0af6308
+      size: 708

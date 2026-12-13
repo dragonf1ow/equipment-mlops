@@ -1,0 +1,16 @@
+stages:
+  download:
+    cmd: python -m src.data.download
+    deps: [src/data/download.py, src/common/files.py, configs/dataset.json]
+    params: [data.url, data.manifest]
+    outs: [data/raw]
+  prepare:
+    cmd: python -m src.data.prepare
+    deps: [src/data/prepare.py, src/common/schema.py, src/common/files.py, data/raw]
+    params: [seed, data.test_fraction, data.validation_fraction]
+    outs: [data/processed]
+  train:
+    cmd: python -m src.training.train
+    deps: [src/training, src/common, data/processed, data/raw, pyproject.toml]
+    params: [seed, training]
+    outs: [models/champion, reports/training/champion.json]

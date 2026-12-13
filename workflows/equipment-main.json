@@ -1,0 +1,460 @@
+{
+  "id": "equipment-main",
+  "name": "Обработка промышленной телеметрии",
+  "active": false,
+  "nodes": [
+    {
+      "id": "caf2ad3f-4944-55b8-b27c-a512530932c2",
+      "name": "Телеметрия Kafka",
+      "type": "n8n-nodes-base.kafkaTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "topic": "equipment.telemetry",
+        "groupId": "equipment-n8n-v1",
+        "resolveOffset": "onSuccess",
+        "options": {
+          "jsonParseMessage": false,
+          "fromBeginning": true,
+          "autoCommitThreshold": 1,
+          "batchSize": 1
+        }
+      },
+      "credentials": {
+        "kafka": {
+          "id": "equipmentKafka",
+          "name": "Kafka оборудования"
+        }
+      }
+    },
+    {
+      "id": "08f46e83-c593-57d7-a8d0-593b5f3281b0",
+      "name": "Конверт события",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        200,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const raw = $json.message ?? $json.value ?? $json;\nlet payload;\ntry { payload = typeof raw === \"string\" ? JSON.parse(raw) : raw; }\ncatch (error) { payload = {invalid_json: String(raw), parse_error: String(error.message)}; }\nif (!payload || typeof payload !== \"object\" || Array.isArray(payload)) payload = {invalid_payload: payload};\nconst id = typeof payload.event_id === \"string\" ? payload.event_id : `invalid:${$json.topic ?? \"telemetry\"}:${$json.partition ?? 0}:${$json.offset ?? JSON.stringify(payload)}`;\nreturn [{json: {id, payload}}];\n"
+      }
+    },
+    {
+      "id": "90c563bd-a8c4-5119-871d-b805f27d31f9",
+      "name": "Надежный входящий журнал",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        400,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO event_inbox(id,payload) VALUES($1,$2::jsonb) ON CONFLICT(id) DO UPDATE SET attempts=event_inbox.attempts+1,updated_at=now() RETURNING *;",
+        "options": {
+          "queryReplacement": "={{ [$json.id, JSON.stringify($json.payload)] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "equipmentPostgres",
+          "name": "Журнал оборудования"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "68a26a43-b006-574c-8487-b9552cfbe52e",
+      "name": "Проверка события",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        600,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const event = $json.payload;\nconst reasons = [];\nconst required = [\"event_id\",\"equipment_id\",\"timestamp\",\"features\"];\nif (required.some(key => !(key in event))) reasons.push(\"Не заполнены обязательные поля\");\nif (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(event.event_id ?? \"\")) reasons.push(\"Некорректный UUID\");\nif (!/^[a-z0-9_-]{1,64}$/i.test(event.equipment_id ?? \"\")) reasons.push(\"Некорректный идентификатор оборудования\");\nif (!Number.isFinite(Date.parse(event.timestamp)) || !/(Z|[+-]\\d{2}:\\d{2})$/.test(event.timestamp ?? \"\")) reasons.push(\"Некорректное время\");\nif (Object.keys(event).some(k => ![...required,\"mode\"].includes(k))) reasons.push(\"Неизвестные поля события\");\nif (event.mode !== undefined && ![\"normal\",\"drift\",\"recovery\"].includes(event.mode)) reasons.push(\"Некорректный режим\");\nconst features = event.features ?? {};\nconst bounds = {air_temperature:[250,350],process_temperature:[250,400],rotational_speed:[100,5000],torque:[0,150],tool_wear:[0,500]};\nfor (const [key,[low,high]] of Object.entries(bounds)) {\n  const value = features[key];\n  if (typeof value !== \"number\" || !Number.isFinite(value) || value < low || value > high) reasons.push(`Некорректный признак ${key}`);\n}\nif (![\"L\",\"M\",\"H\"].includes(features.type)) reasons.push(\"Некорректный тип оборудования\");\nif (Object.keys(features).some(k => ![...Object.keys(bounds),\"type\"].includes(k))) reasons.push(\"Неизвестный признак\");\nif (features.process_temperature < features.air_temperature) reasons.push(\"Температура процесса ниже окружающей\");\nreturn [{json:{...$json, event, valid:reasons.length === 0, validation_errors:reasons}}];\n"
+      }
+    },
+    {
+      "id": "0257de91-a8da-57d9-bdcb-9990e7d278de",
+      "name": "Данные корректны",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        800,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "valid",
+              "leftValue": "={{ $json.valid }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "2d162f4e-0bf5-5096-824a-3c13d54eca90",
+      "name": "Прогноз FastAPI",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1000,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "http://api:8000/predict",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.event) }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "12a0c8f0-3b2d-58ff-b50c-176103c21cb4",
+      "name": "Транзакция прогноза",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1200,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH event_data AS (SELECT $1::jsonb AS e, $2::jsonb AS p), stored AS (\nINSERT INTO predictions(event_id,equipment_id,features,prediction,failure_probability,risk,model_version,event_timestamp,received_at,processed_at,processing_ms,mode,workflow_execution_id)\nSELECT (e->>'event_id')::uuid,e->>'equipment_id',e->'features',(p->>'prediction')::smallint,\n(p->>'failure_probability')::float,p->>'risk',p->>'model_version',(e->>'timestamp')::timestamptz,\n$3::timestamptz,(p->>'processed_at')::timestamptz,(p->>'processing_ms')::float,COALESCE(e->>'mode','normal'),$4\nFROM event_data ON CONFLICT(event_id) DO UPDATE SET event_id=predictions.event_id RETURNING *\n), pending AS (\nINSERT INTO outbox(id,topic,payload) SELECT event_id::text,'equipment.predictions',to_jsonb(stored) FROM stored\nON CONFLICT(id) DO UPDATE SET id=outbox.id RETURNING id\n), inbox AS (\nUPDATE event_inbox SET status='completed',updated_at=now() WHERE id=($1::jsonb->>'event_id') RETURNING id\n) SELECT id FROM pending;\n",
+        "options": {
+          "queryReplacement": "={{ [JSON.stringify($(\"Проверка события\").item.json.event), JSON.stringify($json), $(\"Проверка события\").item.json.received_at, $execution.id] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "equipmentPostgres",
+          "name": "Журнал оборудования"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "9e52d07c-d845-5728-b1e9-cd088098cec7",
+      "name": "Конверт ошибки",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1000,
+        300
+      ],
+      "parameters": {
+        "jsCode": "const src = $(\"Проверка события\").item.json; return [{json:{id:src.id,event_id:src.event.event_id ?? null,payload:src.event,error:$json.error ?? src.validation_errors,execution_id:$execution.id}}];"
+      }
+    },
+    {
+      "id": "c2aeacd8-22ad-541a-b6ea-ccf885268924",
+      "name": "Транзакция ошибки",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1200,
+        300
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH saved AS (\nINSERT INTO processing_errors(id,event_id,payload,error,workflow_execution_id) VALUES($1,$2,$3::jsonb,$4::jsonb,$5)\nON CONFLICT(id) DO UPDATE SET error=excluded.error RETURNING *\n), pending AS (\nINSERT INTO outbox(id,topic,payload) SELECT 'error:'||id,'equipment.errors',to_jsonb(saved) FROM saved\nON CONFLICT(id) DO UPDATE SET id=outbox.id RETURNING id\n), inbox AS (\nUPDATE event_inbox SET status='error',last_error=$4,updated_at=now() WHERE id=$1 RETURNING id\n) SELECT id FROM pending;\n",
+        "options": {
+          "queryReplacement": "={{ [$json.id,$json.event_id,JSON.stringify($json.payload),JSON.stringify($json.error),$json.execution_id] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "equipmentPostgres",
+          "name": "Журнал оборудования"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "2d3d923b-1a07-56a7-a532-5c010a96aa7c",
+      "name": "Аренда сообщения",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1400,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE outbox SET lease_until=now()+interval '60 seconds',lease_token=$2,attempts=attempts+1 WHERE id=$1 AND published_at IS NULL AND (lease_until IS NULL OR lease_until<now()) RETURNING *;",
+        "options": {
+          "queryReplacement": "={{ [$json.id,$execution.id] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "equipmentPostgres",
+          "name": "Журнал оборудования"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "785db3fe-682a-5dad-b47c-a5a87bd2e14e",
+      "name": "Только арендованные сообщения",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1550,
+        0
+      ],
+      "parameters": {
+        "jsCode": "return $input.all().filter(({json}) => [\"equipment.predictions\", \"equipment.errors\"].includes(json.topic) && typeof json.id === \"string\" && json.payload);"
+      }
+    },
+    {
+      "id": "d3dbc76d-302e-5e80-839d-16582ba0bf8d",
+      "name": "Публикация Kafka",
+      "type": "n8n-nodes-base.kafka",
+      "typeVersion": 1,
+      "position": [
+        1600,
+        0
+      ],
+      "parameters": {
+        "topic": "={{ $json.topic }}",
+        "sendInputData": false,
+        "message": "={{ JSON.stringify($json.payload) }}",
+        "useKey": true,
+        "key": "={{ $json.id }}",
+        "options": {
+          "acks": true
+        }
+      },
+      "credentials": {
+        "kafka": {
+          "id": "equipmentKafka",
+          "name": "Kafka оборудования"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "c7a44c36-c78e-59fb-ad4d-4e95cc1549c4",
+      "name": "Подтверждение публикации",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1800,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE outbox SET published_at=now(),lease_until=NULL WHERE id=$1 AND lease_token=$2 RETURNING id;",
+        "options": {
+          "queryReplacement": "={{ [$(\"Аренда сообщения\").item.json.id,$execution.id] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "equipmentPostgres",
+          "name": "Журнал оборудования"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    }
+  ],
+  "connections": {
+    "Телеметрия Kafka": {
+      "main": [
+        [
+          {
+            "node": "Конверт события",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Конверт события": {
+      "main": [
+        [
+          {
+            "node": "Надежный входящий журнал",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Надежный входящий журнал": {
+      "main": [
+        [
+          {
+            "node": "Проверка события",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Проверка события": {
+      "main": [
+        [
+          {
+            "node": "Данные корректны",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Данные корректны": {
+      "main": [
+        [
+          {
+            "node": "Прогноз FastAPI",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Конверт ошибки",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Прогноз FastAPI": {
+      "main": [
+        [
+          {
+            "node": "Транзакция прогноза",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Конверт ошибки",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Транзакция прогноза": {
+      "main": [
+        [
+          {
+            "node": "Аренда сообщения",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Аренда сообщения": {
+      "main": [
+        [
+          {
+            "node": "Только арендованные сообщения",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Только арендованные сообщения": {
+      "main": [
+        [
+          {
+            "node": "Публикация Kafka",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Публикация Kafka": {
+      "main": [
+        [
+          {
+            "node": "Подтверждение публикации",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Конверт ошибки": {
+      "main": [
+        [
+          {
+            "node": "Транзакция ошибки",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Транзакция ошибки": {
+      "main": [
+        [
+          {
+            "node": "Аренда сообщения",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "all",
+    "saveDataErrorExecution": "all",
+    "executionTimeout": 120
+  },
+  "versionId": "9ce9523c-f6ee-5029-b840-a19d3e5cfd83",
+  "meta": {
+    "authors": "Могильников И.Д.; Могильникова С.Р."
+  }
+}

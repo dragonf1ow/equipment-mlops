@@ -1,0 +1,23 @@
+groups:
+  - name: equipment
+    rules:
+      - alert: EquipmentDataDrift
+        expr: equipment_dataset_drift == 1 and equipment_drift_data_sufficient == 1
+        for: 30s
+        labels: {severity: warning}
+        annotations:
+          summary: Обнаружен дрейф входных данных
+          description: Изменилось распределение не менее половины признаков.
+      - alert: EquipmentCriticalServiceDown
+        expr: up{job=~"api|monitoring|n8n"} == 0
+        for: 30s
+        labels: {severity: critical}
+        annotations:
+          summary: Критический сервис недоступен
+          description: "Нет метрик сервиса {{ $labels.job }}."
+      - alert: EquipmentDriftCheckStale
+        expr: time() - equipment_drift_last_success_timestamp_seconds > 180
+        for: 30s
+        labels: {severity: warning}
+        annotations:
+          summary: Нет актуального результата анализа дрейфа
